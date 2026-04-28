@@ -1,9 +1,22 @@
 <!DOCTYPE html>
 <html lang="en">
-<head><meta charset="UTF-8"><title>duvo-agentic-platform</title></head>
+<head>
+  <meta charset="UTF-8">
+  <title>duvo-agentic-platform</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+    textarea { width: 100%; min-height: 8rem; font-family: inherit; font-size: 1rem; padding: 0.5rem; box-sizing: border-box; }
+    button { margin-top: 0.5rem; padding: 0.5rem 1rem; font-size: 1rem; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    pre { background: #f4f4f4; padding: 1rem; white-space: pre-wrap; word-break: break-word; }
+  </style>
+</head>
 <body>
   <h1>duvo-agentic-platform</h1>
-  <p id="status">checking...</p>
+  <textarea id="instructions" placeholder="Enter instructions..."></textarea>
+  <button id="submit" disabled>Run</button>
+  <h2>Response</h2>
+  <pre id="response"></pre>
   <script src="/app.js"></script>
 </body>
 </html>
