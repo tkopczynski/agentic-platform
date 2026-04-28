@@ -17,14 +17,13 @@ submit.addEventListener('click', async () => {
       body: JSON.stringify({ instructions }),
     });
     const text = await r.text();
+    let json;
+    try { json = JSON.parse(text); } catch {}
     if (!r.ok) {
-      response.textContent = `${r.status} ${r.statusText}\n${text}`;
-      return;
-    }
-    try {
-      response.textContent = JSON.stringify(JSON.parse(text), null, 2);
-    } catch {
-      response.textContent = text;
+      const detail = json && json.error ? json.error : text;
+      response.textContent = `${r.status} ${r.statusText}\n${detail}`;
+    } else {
+      response.textContent = json && typeof json.output === 'string' ? json.output : text;
     }
   } catch (e) {
     response.textContent = `Network error: ${e}`;
