@@ -19,6 +19,12 @@ RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS: dict[str, Path] = {}
 ALLOWED_EXTS: dict[str, str] = {".csv": "text/csv", ".txt": "text/plain"}
 
+WEB_SEARCH_TOOL = {
+    "type": "web_search_20250305",
+    "name": "web_search",
+    "max_uses": 5,
+}
+
 SAVE_FILE_TOOL = {
     "name": "save_file",
     "description": (
@@ -62,7 +68,7 @@ async def run(req: RunRequest) -> JSONResponse:
             response = await client.messages.create(
                 model="claude-opus-4-7",
                 max_tokens=4096,
-                tools=[SAVE_FILE_TOOL],
+                tools=[WEB_SEARCH_TOOL, SAVE_FILE_TOOL],
                 messages=messages,
             )
             messages.append({"role": "assistant", "content": response.content})
