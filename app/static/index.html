@@ -8,15 +8,29 @@
     textarea { width: 100%; min-height: 8rem; font-family: inherit; font-size: 1rem; padding: 0.5rem; box-sizing: border-box; }
     button { margin-top: 0.5rem; padding: 0.5rem 1rem; font-size: 1rem; }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
-    pre { background: #f4f4f4; padding: 1rem; white-space: pre-wrap; word-break: break-word; }
+    #steps { list-style: none; padding: 0; }
+    #steps li { background: #f4f4f4; padding: 0.75rem 1rem; margin: 0.5rem 0; border-left: 3px solid #888; border-radius: 2px; }
+    #steps li.assistant_turn { border-left-color: #2a72de; }
+    #steps li.tool_results { border-left-color: #2aa86b; }
+    #steps li.tool_results.has-error { border-left-color: #c14545; }
+    #steps li.run_finished { border-left-color: #555; }
+    #steps li.run_error { border-left-color: #c14545; background: #fff0f0; }
+    #steps .label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: #666; margin-bottom: 0.25rem; }
+    #steps .text { white-space: pre-wrap; word-break: break-word; }
+    #steps .tool-call { font-family: ui-monospace, monospace; font-size: 0.85rem; margin-top: 0.5rem; }
+    #steps .tool-call .name { font-weight: 600; }
+    #steps .tool-call pre { margin: 0.25rem 0 0; background: #fff; padding: 0.5rem; white-space: pre-wrap; word-break: break-word; }
+    #steps .tool-result { font-family: ui-monospace, monospace; font-size: 0.85rem; margin-top: 0.25rem; }
+    #steps .tool-result.error { color: #c14545; }
+    #download { display: inline-block; margin-top: 0.5rem; }
   </style>
 </head>
 <body>
   <h1>duvo-agentic-platform</h1>
   <textarea id="instructions" placeholder="Enter instructions..."></textarea>
   <button id="submit" disabled>Run</button>
-  <h2>Response</h2>
-  <pre id="response"></pre>
+  <h2>Steps</h2>
+  <ol id="steps"></ol>
   <a id="download" hidden download>Download result</a>
   <script src="/app.js"></script>
 </body>

@@ -1,10 +1,13 @@
+import asyncio
+import json
 import os
 import uuid
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 from anthropic import AsyncAnthropic
 from fastapi import FastAPI
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -59,11 +62,22 @@ def health() -> dict[str, str]:
 
 
 @app.post("/api/run")
-async def run(req: RunRequest) -> JSONResponse:
-    try:
-        messages: list[dict] = [{"role": "user", "content": req.instructions}]
-        saved_id: str | None = None
+async def run(req: RunRequest) -> StreamingResponse:
+    return StreamingResponse(
+        _run_stream(req.instructions),
+        media_type="text/event-stream",
+    )
 
+
+async def _run_stream(instructions: str) -> AsyncIterator[bytes]:
+    run_id = uuid.uuid4().hex
+    yield _sse("run_started", {"run_id": run_id})
+
+    messages: list[dict] = [{"role": "user", "content": instructions}]
+    saved_id: str | None = None
+    turn_index = 0
+
+    try:
         while True:
             response = await client.messages.create(
                 model="claude-opus-4-7",
@@ -71,37 +85,98 @@ async def run(req: RunRequest) -> JSONResponse:
                 tools=[WEB_SEARCH_TOOL, SAVE_FILE_TOOL],
                 messages=messages,
             )
+            yield _sse(
+                "assistant_turn", _serialize_assistant_turn(response, turn_index)
+            )
             messages.append({"role": "assistant", "content": response.content})
 
             if response.stop_reason != "tool_use":
-                output = "".join(
-                    block.text for block in response.content if block.type == "text"
-                )
-                return JSONResponse(
-                    content={"status": "ok", "output": output, "id": saved_id}
-                )
+                output = _collect_text(response.content)
+                yield _sse("run_finished", {"output": output, "id": saved_id})
+                return
 
-            tool_results: list[dict] = []
-            for block in response.content:
-                if block.type != "tool_use" or block.name != "save_file":
-                    continue
-                result, new_id = _execute_save_file(block.input, saved_id)
-                if new_id is not None:
-                    saved_id = new_id
-                tool_results.append(
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": block.id,
-                        "content": result["content"],
-                        **({"is_error": True} if result.get("is_error") else {}),
-                    }
-                )
-            messages.append({"role": "user", "content": tool_results})
+            results, saved_id = _execute_tool_calls(response.content, saved_id)
+            yield _sse("tool_results", {"index": turn_index, "results": results})
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": r["tool_use_id"],
+                            "content": r["content"],
+                            **({"is_error": True} if r["is_error"] else {}),
+                        }
+                        for r in results
+                    ],
+                }
+            )
+            turn_index += 1
+    except asyncio.CancelledError:
+        raise
     except Exception as exc:
-        return JSONResponse(
-            status_code=500,
-            content={"status": "error", "error": str(exc)},
+        yield _sse("run_error", {"error": str(exc)})
+
+
+def _sse(event: str, data: dict) -> bytes:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n".encode()
+
+
+def _serialize_assistant_turn(response, index: int) -> dict:
+    text_parts: list[str] = []
+    tool_uses: list[dict] = []
+    server_tool_uses: list[dict] = []
+    for block in response.content:
+        btype = getattr(block, "type", None)
+        if btype == "text":
+            text_parts.append(block.text)
+        elif btype == "tool_use":
+            tool_uses.append(
+                {"id": block.id, "name": block.name, "input": block.input}
+            )
+        elif btype == "server_tool_use":
+            server_tool_uses.append(
+                {"id": block.id, "name": block.name, "input": block.input}
+            )
+    return {
+        "index": index,
+        "text": "".join(text_parts),
+        "tool_uses": tool_uses,
+        "server_tool_uses": server_tool_uses,
+    }
+
+
+def _collect_text(blocks) -> str:
+    return "".join(b.text for b in blocks if getattr(b, "type", None) == "text")
+
+
+def _execute_tool_calls(
+    blocks, saved_id: str | None
+) -> tuple[list[dict], str | None]:
+    results: list[dict] = []
+    for block in blocks:
+        if getattr(block, "type", None) != "tool_use":
+            continue
+        if block.name != "save_file":
+            results.append(
+                {
+                    "tool_use_id": block.id,
+                    "is_error": True,
+                    "content": f"Unknown tool '{block.name}'.",
+                }
+            )
+            continue
+        outcome, new_id = _execute_save_file(block.input, saved_id)
+        if new_id is not None:
+            saved_id = new_id
+        results.append(
+            {
+                "tool_use_id": block.id,
+                "is_error": bool(outcome.get("is_error")),
+                "content": outcome["content"],
+            }
         )
+    return results, saved_id
 
 
 def _execute_save_file(
