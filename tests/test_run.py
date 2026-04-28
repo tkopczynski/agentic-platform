@@ -249,3 +249,80 @@ def test_run_rejects_missing_instructions():
 def test_run_rejects_wrong_type():
     r = client.post("/api/run", json={"instructions": 123})
     assert r.status_code == 422
+
+
+def test_run_routes_mcp_tool_call_through_mcp_client(monkeypatch):
+    first = _response(
+        [_tool_use_block({"path": "/x"}, name="read_file", id_="tu_mcp")],
+        stop_reason="tool_use",
+    )
+    second = _response([_text_block("file content was: hi")], stop_reason="end_turn")
+    create_mock = AsyncMock(side_effect=[first, second])
+    monkeypatch.setattr(main.client.messages, "create", create_mock)
+
+    mcp_call = AsyncMock(return_value={"is_error": False, "content": "hi"})
+    monkeypatch.setattr(main.mcp_client, "_tools", [
+        SimpleNamespace(name="read_file", description="Read a file",
+                        inputSchema={"type": "object"}),
+    ])
+    monkeypatch.setattr(main.mcp_client, "call", mcp_call)
+
+    events = _post_run("read /x")
+
+    mcp_call.assert_awaited_once_with("read_file", {"path": "/x"})
+
+    tool_evt = next(d for n, d in events if n == "tool_results")
+    assert tool_evt["results"][0]["tool_use_id"] == "tu_mcp"
+    assert tool_evt["results"][0]["is_error"] is False
+    assert tool_evt["results"][0]["content"] == "hi"
+
+    # The next request to Claude must include the MCP tool def in `tools`.
+    second_call_tools = create_mock.await_args_list[1].kwargs["tools"]
+    tool_names = [t.get("name") for t in second_call_tools]
+    assert "read_file" in tool_names
+    assert "save_file" in tool_names
+    # web_search is a server-side tool and is identified differently — just make
+    # sure it's still in the list as before.
+    assert any(t.get("type") == "web_search_20250305" for t in second_call_tools)
+
+
+def test_run_forwards_mcp_tool_defs_to_anthropic(monkeypatch):
+    fake = _response([_text_block("ok")], stop_reason="end_turn")
+    create_mock = AsyncMock(return_value=fake)
+    monkeypatch.setattr(main.client.messages, "create", create_mock)
+
+    monkeypatch.setattr(main.mcp_client, "_tools", [
+        SimpleNamespace(
+            name="list_dir",
+            description="List a directory",
+            inputSchema={"type": "object", "properties": {"path": {"type": "string"}}},
+        ),
+    ])
+
+    _post_run("anything")
+
+    tools_arg = create_mock.await_args_list[0].kwargs["tools"]
+    list_dir = next(t for t in tools_arg if t.get("name") == "list_dir")
+    assert list_dir == {
+        "name": "list_dir",
+        "description": "List a directory",
+        "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}},
+    }
+
+
+def test_run_unknown_tool_still_returns_error(monkeypatch):
+    first = _response(
+        [_tool_use_block({}, name="bogus_tool", id_="tu_x")],
+        stop_reason="tool_use",
+    )
+    second = _response([_text_block("sorry")], stop_reason="end_turn")
+    mock = AsyncMock(side_effect=[first, second])
+    monkeypatch.setattr(main.client.messages, "create", mock)
+    # Ensure bogus_tool is NOT in MCP tool names
+    monkeypatch.setattr(main.mcp_client, "_tools", [])
+
+    events = _post_run("call something")
+
+    tool_evt = next(d for n, d in events if n == "tool_results")
+    assert tool_evt["results"][0]["is_error"] is True
+    assert "bogus_tool" in tool_evt["results"][0]["content"]

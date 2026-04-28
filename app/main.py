@@ -3,6 +3,7 @@ import json
 import os
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from anthropic import AsyncAnthropic
@@ -11,16 +12,48 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from app.mcp_client import MCPClient
+
 if not os.environ.get("ANTHROPIC_API_KEY"):
     raise RuntimeError("ANTHROPIC_API_KEY is not set")
-
-app = FastAPI()
-client = AsyncAnthropic()
 
 RESULTS_DIR = Path("run_outputs")
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS: dict[str, Path] = {}
 ALLOWED_EXTS: dict[str, str] = {".csv": "text/csv", ".txt": "text/plain"}
+
+MCP_FS_ROOT = Path("mcp_root")
+MCP_FS_ROOT.mkdir(parents=True, exist_ok=True)
+MCP_SERVER_COMMAND = "npx"
+MCP_SERVER_ARGS = [
+    "-y",
+    "@modelcontextprotocol/server-filesystem",
+    str(MCP_FS_ROOT.resolve()),
+]
+
+mcp_client = MCPClient()
+
+
+LOCAL_TOOL_NAMES: set[str] = {"web_search", "save_file"}
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    await mcp_client.startup(MCP_SERVER_COMMAND, MCP_SERVER_ARGS)
+    collisions = mcp_client.tool_names & LOCAL_TOOL_NAMES
+    if collisions:
+        await mcp_client.shutdown()
+        raise RuntimeError(
+            f"MCP tool name collision with local tools: {sorted(collisions)}"
+        )
+    try:
+        yield
+    finally:
+        await mcp_client.shutdown()
+
+
+app = FastAPI(lifespan=lifespan)
+client = AsyncAnthropic()
 
 WEB_SEARCH_TOOL = {
     "type": "web_search_20250305",
@@ -82,7 +115,7 @@ async def _run_stream(instructions: str) -> AsyncIterator[bytes]:
             response = await client.messages.create(
                 model="claude-opus-4-7",
                 max_tokens=4096,
-                tools=[WEB_SEARCH_TOOL, SAVE_FILE_TOOL],
+                tools=[WEB_SEARCH_TOOL, SAVE_FILE_TOOL, *mcp_client.tools_for_anthropic()],
                 messages=messages,
             )
             yield _sse(
@@ -95,7 +128,7 @@ async def _run_stream(instructions: str) -> AsyncIterator[bytes]:
                 yield _sse("run_finished", {"output": output, "id": saved_id})
                 return
 
-            results, saved_id = _execute_tool_calls(response.content, saved_id)
+            results, saved_id = await _execute_tool_calls(response.content, saved_id)
             yield _sse("tool_results", {"index": turn_index, "results": results})
             messages.append(
                 {
@@ -150,14 +183,34 @@ def _collect_text(blocks) -> str:
     return "".join(b.text for b in blocks if getattr(b, "type", None) == "text")
 
 
-def _execute_tool_calls(
+async def _execute_tool_calls(
     blocks, saved_id: str | None
 ) -> tuple[list[dict], str | None]:
     results: list[dict] = []
     for block in blocks:
         if getattr(block, "type", None) != "tool_use":
             continue
-        if block.name != "save_file":
+        if block.name == "save_file":
+            outcome, new_id = _execute_save_file(block.input, saved_id)
+            if new_id is not None:
+                saved_id = new_id
+            results.append(
+                {
+                    "tool_use_id": block.id,
+                    "is_error": bool(outcome.get("is_error")),
+                    "content": outcome["content"],
+                }
+            )
+        elif block.name in mcp_client.tool_names:
+            outcome = await mcp_client.call(block.name, block.input or {})
+            results.append(
+                {
+                    "tool_use_id": block.id,
+                    "is_error": bool(outcome.get("is_error")),
+                    "content": outcome["content"],
+                }
+            )
+        else:
             results.append(
                 {
                     "tool_use_id": block.id,
@@ -165,17 +218,6 @@ def _execute_tool_calls(
                     "content": f"Unknown tool '{block.name}'.",
                 }
             )
-            continue
-        outcome, new_id = _execute_save_file(block.input, saved_id)
-        if new_id is not None:
-            saved_id = new_id
-        results.append(
-            {
-                "tool_use_id": block.id,
-                "is_error": bool(outcome.get("is_error")),
-                "content": outcome["content"],
-            }
-        )
     return results, saved_id
 
 
